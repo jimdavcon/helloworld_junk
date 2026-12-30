@@ -34,7 +34,7 @@ svg{display:block;width:100%;height:auto}
 .m.mv{stroke-width:4;cursor:pointer}
 /* Dice, status text and Leave sit in one panel exactly as wide as the board. */
 .dice{display:flex;gap:8px;align-items:center;flex:none}
-.stage{width:min(100%,calc(100vh - 100px));width:min(100%,calc(100dvh - 100px));margin:0 auto;display:flex;flex-direction:column;gap:4px}
+.stage{width:min(100%,calc(100vh - 100px - var(--chat,0px)));width:min(100%,calc(100dvh - 100px - var(--chat,0px)));margin:0 auto;display:flex;flex-direction:column;gap:4px}
 .stage svg{aspect-ratio:1;height:auto}
 .ctl{display:flex;gap:8px;align-items:center;height:72px;flex:none;border:2px solid var(--ink);border-radius:6px;padding:6px;background:var(--panel)}
 .ctl .info{flex:1;min-width:0;height:100%;overflow:hidden;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center}
@@ -55,6 +55,19 @@ body:has(main.gm){padding:2px}
 main.gm #codeBar{width:100%;max-width:95vmin;margin-bottom:2px}
 #players{height:210px;overflow-y:auto;margin:8px 0}
 #leaveBtn{display:block;width:auto;margin:30px 0 0 auto;padding:6px 12px;font-size:13px}
+#chat{margin-top:8px;flex:none}
+main.gm>#chat{width:100%;max-width:95vmin;margin-top:4px}
+#chat button{margin:0;width:auto;flex:none;padding:6px 12px;font-size:13px}
+#chatToggle{display:block;background:transparent;color:var(--ink);padding:2px 10px!important}
+#chatToggle.unread::after{content:" ● new";color:var(--c0)}
+#chatLog{height:84px;overflow-y:auto;border:2px solid var(--line);border-radius:4px;padding:4px 8px;margin:4px 0;font-size:13px;line-height:1.35;overflow-wrap:anywhere;background:var(--panel)}
+#chatRow{display:flex;gap:6px}
+#chatIn{flex:1;min-width:0;width:auto;padding:6px 8px;font-size:16px}
+.chatShut #chatLog,.chatShut #chatRow{display:none}
+:root{--c0:#a82a3c;--c1:#17687a;--c2:#805800;--c3:#2f6e50}
+@media (prefers-color-scheme:dark){:root{--c0:#f08090;--c1:#5cc4da;--c2:#edae49;--c3:#7fc8a4}}
+main.gm{--chat:170px}
+main.gm.chatShut{--chat:32px}
 .verTag{font-size:10px;color:var(--muted);text-align:right;margin-top:8px}
 main.gm .verTag{display:none}
 </style>
@@ -86,6 +99,7 @@ main.gm .verTag{display:none}
     <p id="lobbyHint"></p>
     <div class="err" id="lobbyNote"></div>
     <div class="code" id="roomCode"></div>
+    <button id="shareBtn" class="alt">Share game code</button>
     <ul id="players"></ul>
     <button id="startBtn">Start game</button>
     <button id="leaveBtn" class="alt">Leave</button>
@@ -105,6 +119,11 @@ main.gm .verTag{display:none}
         <button id="leaveBtn2" class="alt">Leave</button>
       </div>
     </div>
+  </section>
+  <section id="chat" class="hide" aria-label="Group chat">
+    <button id="chatToggle" aria-expanded="true">Hide chat</button>
+    <div id="chatLog" role="log" aria-live="polite"></div>
+    <div id="chatRow"><input id="chatIn" maxlength="200" placeholder="Message everyone" aria-label="Message" autocomplete="off" enterkeyhint="send"><button id="chatSend">Send</button></div>
   </section>
   <div class="verTag" id="verTag"></div>
 </main>
@@ -145,14 +164,14 @@ async function peerOptions(){
 
 
 // Release number. Increase it by 1 with every new copy of this file: the host refuses players on a different version.
-const VERSION = 1;
+const VERSION = 2;
 const $ = id => document.getElementById(id);
 const COLORS = ['#d1495b','#2a9db5','#edae49','#66a182'], NAMES = ['Red','Blue','Yellow','Green'];
 const SIDES = {2:[0,2], 3:[0,1,2], 4:[0,1,2,3]};
 let pickM = null, peer = null, isHost = false, hostConn = null, state = null, myName = '', timer = null, selDie = null;
 // Identity is a private token, not the connection, so a player who drops can reconnect into the same seat.
 let myToken = '', me = 0, toks = [], conns = {}, lastSeen = {}, roomCode = '', joinCode = '';
-let hostTimers = [], clientTimers = [], retryTimer = null, lostAt = 0, lastHost = 0, live = false, busy = false, lastTick = 0;
+let heard = 0, hostTimers = [], clientTimers = [], retryTimer = null, lostAt = 0, lastHost = 0, live = false, busy = false, lastTick = 0;
 const selfConn = {open:false, send(){}};
 const KEY_JOIN = 'agg-join', KEY_HOST = 'agg-host';
 // Room ids are 'ttt-CODE' (epoch 0) or 'ttt-CODE-N'. If the server still holds a dead copy of the host's id
@@ -186,7 +205,7 @@ const newToken = () => Math.random().toString(36).slice(2) + Math.random().toStr
 function store(k, v){ try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 function load(k){ try { const v = JSON.parse(localStorage.getItem(k)); return v && Date.now() - v.ts < 30*60e3 ? v : null; } catch (e) { return null; } }
 
-function show(id){ ['menu','lobby','game'].forEach(s => $(s).classList.toggle('hide', s !== id)); document.querySelector('main').classList.toggle('gm', id === 'game'); $('codeBar').classList.toggle('hide', id !== 'lobby'); }
+function show(id){ ['menu','lobby','game'].forEach(s => $(s).classList.toggle('hide', s !== id)); document.querySelector('main').classList.toggle('gm', id === 'game'); $('codeBar').classList.toggle('hide', id !== 'lobby'); $('chat').classList.toggle('hide', id === 'menu'); }
 function fresh(){ return {phase:'lobby', players:[], nSeats:0, sides:[], marbles:[], turn:0, rolled:false, pending:2, slot:0, bonus:false, stats:[], dice:[0,0], used:[true,true], msg:'', winner:null}; }
 function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function sName(seat){ return state.players[seat].name; }
@@ -198,7 +217,7 @@ function reset(msg, forget){
   peer = hostConn = state = null; conns = {}; toks = []; isHost = false;   // cleared first so the close events below can't trigger a reconnect
   if (old) { try { old.destroy(); } catch (e) {} }
   if (forget || !live) { store(KEY_JOIN, null); store(KEY_HOST, null); }
-  live = false; busy = false; letSleep();
+  live = false; busy = false; letSleep(); clearChat();
   $('err').textContent = msg || ''; $('net').textContent = '';
   showSaved();
   show('menu');
@@ -368,7 +387,7 @@ async function hostGame(resume, tries = 0){
     clearTimeout(timer); live = true; busy = false; $('net').textContent = ''; $('err').textContent = ''; keepAwake();
     isHost = true; roomCode = code; roomEpoch = epoch; me = 0;
     if (resume) { myToken = resume.tok; toks = resume.toks.slice(); state = resume.state; state.players.forEach((q,i) => q.on = i === 0); }
-    else { myToken = newToken(); toks = [myToken]; state = fresh(); state.players.push({name:myName, on:true}); }
+    else { myToken = newToken(); toks = [myToken]; state = fresh(); state.players.push({id:newToken(), name:myName, on:true}); }
     conns = {}; selfConn.tok = myToken; conns[myToken] = selfConn;
     $('roomCode').textContent = code;
     hostTimers.forEach(clearInterval); hostTimers = []; lastTick = Date.now();
@@ -398,7 +417,7 @@ function onHostMessage(conn, msg){
     let i = toks.indexOf(tok);
     if (i < 0) {
       if (state.players.length >= 12) return;
-      toks.push(tok); state.players.push({name:String(msg.name || 'Player').slice(0,16), on:true}); i = toks.length - 1;
+      toks.push(tok); state.players.push({id:newToken(), name:String(msg.name || 'Player').slice(0,16), on:true}); i = toks.length - 1;
     }
     const old = conns[tok]; conns[tok] = conn; conn.tok = tok; lastSeen[tok] = Date.now();
     if (old && old !== conn) { try { old.close(); } catch (e) {} }
@@ -410,6 +429,7 @@ function onHostMessage(conn, msg){
   lastSeen[conn.tok] = Date.now();
   if (msg.t === 'ping') { if (conn.open) conn.send({t:'pong'}); }
   else if (msg.t === 'move') doMove(i, msg.d, msg.m, msg.np);
+  else if (msg.t === 'chat') addChat(i, msg.text);
 }
 function detach(conn){
   const tok = conn.tok;
@@ -470,7 +490,7 @@ async function connectHost(first){
     });
     c.on('data', msg => {
       if (c !== winner || !msg) return;
-      lastHost = Date.now();
+      lastHost = Date.now(); heard++;
       if (msg.t === 'version') return versionMismatch(msg.host);
       if (msg.t === 'state') { if (msg.ver !== VERSION) return versionMismatch(msg.ver); onState(msg.state, msg.you); }
     });
@@ -495,9 +515,17 @@ async function connectHost(first){
 function lost(){
   if (lostAt || isHost) return;
   lostAt = Date.now();
-  $('net').textContent = 'Connection lost. Reconnecting…';
+  $('net').textContent = 'Connection lost. Reconnecting… The host may have stepped away.';
+  retry();
+}
+function retry(){
+  clearInterval(retryTimer);
+  let last = Date.now();
   retryTimer = setInterval(() => {
-    if (Date.now() - lostAt > 120000) { reset('Couldn’t reconnect to the game. You can rejoin from the menu.'); return; }
+    const now = Date.now();
+    if (document.hidden || now - last > 12000) lostAt = now;   // time spent away doesn't count toward the 2 minutes
+    last = now;
+    if (now - lostAt > 120000) { reset('Couldn’t reconnect to the game. You can rejoin from the menu.'); return; }
     connectHost(false);
   }, 8000);
   connectHost(false);
@@ -511,12 +539,13 @@ function onState(d, you){
   me = you|0;
   state = {
     phase: d.phase === 'game' ? 'game' : 'lobby',
-    players: d.players.slice(0,12).map(p => ({name:String(p.name).slice(0,16), on:p.on !== false})),
+    players: d.players.slice(0,12).map(p => ({id:String(p.id), name:String(p.name).slice(0,16), on:p.on !== false})),
     nSeats: Math.min(4, d.nSeats|0), sides: d.sides.slice(0,4).map(x => (x|0) & 3),
     marbles: d.marbles.slice(0,4).map(a => a.slice(0,4).map(x => x|0)),
     turn: d.turn|0, rolled: !!d.rolled, bonus: !!d.bonus, pending: Math.min(2, Math.max(0, d.pending|0)), dice: [d.dice[0]|0, d.dice[1]|0], used: [!!d.used[0], !!d.used[1]],
     stats: (Array.isArray(d.stats) ? d.stats : []).slice(0,4).map(x => ({s:(x && x.s)|0, d:(x && x.d)|0, k:(x && x.k)|0})),
-    msg: String(d.msg || '').slice(0,140), winner: d.winner === null ? null : d.winner|0
+    msg: String(d.msg || '').slice(0,140), winner: d.winner === null ? null : d.winner|0,
+    chat: (Array.isArray(d.chat) ? d.chat : []).slice(-50).map(c => ({seq:c.seq|0, pid:String(c.pid), name:String(c.name).slice(0,16), text:String(c.text).slice(0,200)}))
   };
   if (state.phase === 'game' && (state.marbles.length < state.nSeats || state.sides.length < state.nSeats || state.players.length < state.nSeats)) { state = null; return; }
   $('roomCode').textContent = joinCode;
@@ -563,6 +592,7 @@ function movable(seat, d){ return state.rolled && !state.used[d] ? [0,1,2,3].fil
 function render(){
   if (!state) return;
   $('codeBar').textContent = 'Game code: ' + (isHost ? roomCode : joinCode);
+  renderChat();
   if (state.phase === 'lobby') {
     show('lobby');
     $('lobbyHint').textContent = isHost ? 'Share this code with friends (2 to 4 can play). Start when everyone has joined.' : 'Connected. Waiting for the host to start.';
@@ -583,7 +613,7 @@ function render(){
   if (state.winner !== null) s = (state.winner === mySeat ? 'You win!' : sName(state.winner) + ' wins!');
   else if (myTurn) s = selDie === null ? 'Tap the die you want to play first'
     : pickM !== null ? 'Tap where to move' : 'Tap a highlighted marble to play the ' + state.dice[selDie];
-  else s = state.players[state.turn].on ? '' : 'Waiting for ' + sName(state.turn) + ' to reconnect…';
+  else s = state.players[state.turn].on ? '' : sName(state.turn) + ' stepped away. Waiting for them to return…';
   $('status').textContent = s;
   $('msg').textContent = state.msg;
   if (!myTurn || !state.rolled) pickM = null;
@@ -613,7 +643,7 @@ function render(){
     const turn = i === state.turn && state.winner === null;
     const nm = pl.name.length > 8 ? pl.name.slice(0, 7) + '…' : pl.name;
     const top = cy < 200, y1 = top ? cy - 40 : cy + 36, y2 = top ? cy - 30 : cy + 46;
-    labels += `<text x="${cx}" y="${y1}" text-anchor="middle" font-size="8.5" font-weight="${turn?'bold':'normal'}" ${turn?'text-decoration="underline"':''} fill="currentColor"><tspan fill="${pl.on?'#66a182':'#d1495b'}">●</tspan> ${esc(nm)}${i===me?' (you)':''}${pl.on?'':' off'}</text>`
+    labels += `<text x="${cx}" y="${y1}" text-anchor="middle" font-size="8.5" font-weight="${turn?'bold':'normal'}" ${turn?'text-decoration="underline"':''} fill="currentColor"><tspan fill="${pl.on?'#66a182':'#d1495b'}">●</tspan> ${esc(nm)}${i===me?' (you)':''}${pl.on?'':' away'}</text>`
       + `<text x="${cx}" y="${y2}" text-anchor="middle" font-size="8" fill="currentColor" fill-opacity=".85">6s ${st.s} · D ${st.d} · K ${st.k}</text>`;
   });
   $('board').innerHTML = `<rect x="35" y="35" width="330" height="330" rx="6" style="fill:var(--board);stroke:currentColor;stroke-width:2"/><g transform="rotate(${rot} 200 200)">${svg}</g>${labels}<text x="40" y="46" font-size="8" font-weight="bold" fill="currentColor" fill-opacity=".6" pointer-events="none">Game code: ${isHost ? roomCode : joinCode}</text><text x="363" y="363" text-anchor="end" font-size="6.5" fill="currentColor" fill-opacity=".45" pointer-events="none">v${VERSION}</text>`;
@@ -622,6 +652,65 @@ function render(){
   $('againBtn').classList.toggle('hide', !(isHost && state.winner !== null));
 }
 function send(msg){ if (isHost) onHostMessage(selfConn, msg); else if (hostConn && hostConn.open) hostConn.send(msg); }
+
+// ---------- Group chat (the host keeps the last 50 messages) ----------
+let seenSeq = 0, drawnSeq = 0, pending = null;
+function addChat(i, text){
+  text = String(text || '').trim().slice(0,200); if (!text) return;
+  state.chatSeq = (state.chatSeq || 0) + 1;
+  const p = state.players[i];
+  state.chat = (state.chat || []).concat({seq:state.chatSeq, pid:p.id, name:p.name, text}).slice(-50);
+  broadcast();
+}
+function chatColor(pid){
+  const i = state.players.findIndex(p => p.id === pid);
+  const sides = state.phase === 'game' ? state.sides : SIDES[Math.max(2, Math.min(4, state.players.length))];
+  return i >= 0 && i < sides.length ? 'var(--c' + sides[i] + ')' : 'var(--muted)';
+}
+function renderChat(){
+  const list = state.chat || [], log = $('chatLog');
+  const newest = list.length ? list[list.length-1].seq : 0, mine = state.players[me] && state.players[me].id;
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 20;
+  log.replaceChildren(...list.map(c => {
+    const d = document.createElement('div'), n = document.createElement('b');
+    d.style.color = chatColor(c.pid); n.textContent = c.name + ': '; d.append(n, c.text); return d;
+  }));
+  if (atEnd || newest !== drawnSeq) log.scrollTop = log.scrollHeight;
+  drawnSeq = newest;
+  // Clear the box only once the host has the message, so nothing is lost on a dead connection.
+  if (pending && list.some(c => c.seq > pending.after && c.pid === mine && c.text === pending.text)) {
+    if ($('chatIn').value.trim() === pending.text) $('chatIn').value = '';
+    pending = null;
+  }
+  const shut = document.querySelector('main').classList.contains('chatShut');
+  if (!shut) seenSeq = newest;
+  $('chatToggle').classList.toggle('unread', newest > seenSeq);
+}
+function clearChat(){ seenSeq = drawnSeq = 0; pending = null; $('chatLog').replaceChildren(); $('chatIn').value = ''; $('chatToggle').classList.remove('unread'); }
+function sendChat(){
+  const text = $('chatIn').value.trim(); if (!text || !state) return;
+  if (!isHost && (lostAt || !(hostConn && hostConn.open))) { $('net').textContent = 'Not connected yet. Your message is still in the box.'; $('lobbyNote').textContent = $('net').textContent; return; }
+  $('lobbyNote').textContent = '';
+  pending = {text, after:drawnSeq};
+  send({t:'chat', text});
+}
+$('chatSend').onclick = sendChat;
+$('chatIn').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) sendChat(); };
+$('chatToggle').onclick = () => {
+  const shut = document.querySelector('main').classList.toggle('chatShut');
+  $('chatToggle').textContent = shut ? 'Show chat' : 'Hide chat';
+  $('chatToggle').setAttribute('aria-expanded', !shut);
+  if (state) renderChat();
+  $('chatLog').scrollTop = $('chatLog').scrollHeight;
+};
+$('shareBtn').onclick = async () => {
+  const code = isHost ? roomCode : joinCode;
+  const text = 'Join my Aggravation game. Room code: ' + code + (location.protocol.startsWith('http') ? '\n' + location.origin + location.pathname : '');
+  try {
+    if (navigator.share) await navigator.share({text});
+    else { await navigator.clipboard.writeText(text); note('Game code copied. Paste it into a message.'); }
+  } catch (e) { if (e.name !== 'AbortError') note('Couldn’t share. The code is ' + code + '.'); }
+};
 
 $('hostBtn').onclick = () => hostGame();
 $('joinBtn').onclick = () => joinGame();
@@ -662,7 +751,15 @@ function letSleep(){ try { if (wl) wl.release(); } catch (e) {} wl = null; }
 function wake(){
   if (state) keepAwake();
   if (isHost && peer && peer.disconnected && !peer.destroyed) { try { peer.reconnect(); } catch (e) {} }
-  else if (!isHost && state && !lostAt && !(hostConn && hostConn.open)) lost();
+  else if (!isHost && state) {
+    if (lostAt) { lostAt = Date.now(); retry(); }                  // back again: fresh 2 minutes, try right away
+    else if (!(hostConn && hostConn.open)) lost();
+    else {   // the link may look open but be dead: ping, and reconnect if nothing comes back
+      const g = gen, before = heard;
+      hostConn.send({t:'ping'});
+      setTimeout(() => { if (g === gen && heard === before && !document.hidden) lost(); }, 3000);
+    }
+  }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
 window.addEventListener('online', wake);
